@@ -1,0 +1,57 @@
+--- probes.py
++++ probes.py
+@@ -132,12 +131,0 @@
+-            number = len(decisions) + 1
+-            record = decider.compare(
+-                original,
+-                selected,
+-                candidate,
+-                store.directory / "decisions" / f"{number:04d}",
+-            )
+-            outcome = read_choice(
+-                record["response"],
+-                "comparison",
+-                ("improved", "equivalent", "worse", "uncertain"),
+-            )
+@@ -150,5 +138,4 @@
+-            decisions.append(
+-                {
+-                    "kind": "upscale_comparison",
+-                    **record,
+-                    "comparison": outcome,
++            if missing:
++                candidate["step"]["review"] = {
++                    "comparison": "skipped_retention",
++                    "incumbent": selected["id"],
+@@ -157,5 +144,7 @@
+-            )
+-            if outcome == "improved" and not missing:
+-                selected = candidate
+-                selection.update(
+-                    stop_reason="guarded_upscale_improvement", review_action="accept"
++            else:
++                number = len(decisions) + 1
++                record = decider.compare(
++                    original,
++                    selected,
++                    candidate,
++                    store.directory / "decisions" / f"{number:04d}",
+@@ -162,0 +152,18 @@
++                outcome = read_choice(
++                    record["response"],
++                    "comparison",
++                    ("improved", "equivalent", "worse", "uncertain"),
++                )
++                decisions.append(
++                    {
++                        "kind": "upscale_comparison",
++                        **record,
++                        "comparison": outcome,
++                        "lost_confident_tokens": missing,
++                    }
++                )
++                if outcome == "improved":
++                    selected = candidate
++                    selection.update(
++                        stop_reason="guarded_upscale_improvement", review_action="accept"
++                    )

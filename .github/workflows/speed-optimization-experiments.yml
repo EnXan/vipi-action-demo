@@ -1,0 +1,83 @@
+name: VIPI speed optimization experiments
+
+on:
+  push:
+    branches: [test/speed-latency-pilot]
+    paths:
+      - .github/workflows/speed-optimization-experiments.yml
+      - benchmark/retention_experiment.py
+      - benchmark/retention-first.patch
+      - benchmark/d1_batch_experiment.py
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Speed experiment (${{ matrix.experiment }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - experiment: retention-original-first
+            order: original-first
+          - experiment: retention-guard-first
+            order: guard-first
+          - experiment: batching
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: EnXan/VIPI
+          ref: 30bed1458c8dccfb28daceba1a81c58ccb0de71c
+          path: vipi
+          persist-credentials: false
+      - name: Verify fixtures and record runner information
+        run: |
+          mkdir -p measurements
+          { git -C vipi rev-parse HEAD; nproc; lscpu; free -h; } > measurements/runner.txt
+          cat /sys/fs/cgroup/memory.events > measurements/memory-before.txt || true
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/speed-optimization-cache" >> "$GITHUB_ENV"
+          python3 benchmark/speed_pilot.py download "$RUNNER_TEMP/speed-fixtures"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Prepare the pinned local pipeline
+        run: |
+          uv sync --project vipi --locked --extra ocr --extra detector-local
+          uv run --project vipi --no-sync vipi setup --modus local --ocr-mode speed --detector d1
+      - name: Run the OCR guard A/B with real d1
+        if: matrix.order != ''
+        shell: bash
+        env:
+          SCAN_ORDER: ${{ matrix.order }}
+        run: |
+          cp vipi/src/vipi/ocr/recovery/probes.py "$RUNNER_TEMP/retention-prototype.py"
+          patch "$RUNNER_TEMP/retention-prototype.py" benchmark/retention-first.patch
+          HF_HUB_OFFLINE=1 /usr/bin/time -v -o measurements/experiment.time \
+            uv run --project vipi --offline --no-sync python benchmark/retention_experiment.py \
+              "$RUNNER_TEMP/speed-fixtures/05-recovery.png" \
+              --prototype "$RUNNER_TEMP/retention-prototype.py" --ocr-only \
+              --order "$SCAN_ORDER" | tee measurements/results.jsonl
+      - name: Compare serial and batched d1 using the actual code-screenshot jobs
+        if: matrix.experiment == 'batching'
+        shell: bash
+        run: |
+          HF_HUB_OFFLINE=1 /usr/bin/time -v -o measurements/experiment.time \
+            uv run --project vipi --offline --no-sync python benchmark/d1_batch_experiment.py \
+              "$RUNNER_TEMP/speed-fixtures/04-code.png" | tee measurements/results.jsonl
+      - name: Record memory and upload measurements
+        if: always()
+        run: |
+          mkdir -p measurements
+          cat /sys/fs/cgroup/memory.events > measurements/memory-after.txt || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-experiment-${{ matrix.experiment }}
+          path: measurements/
