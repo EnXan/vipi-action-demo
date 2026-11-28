@@ -1,0 +1,94 @@
+name: VIPI speed latency pilot
+
+on:
+  push:
+    branches: [test/speed-latency-pilot]
+    paths:
+      - .github/workflows/speed-latency-pilot.yml
+      - benchmark/speed_pilot.py
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    name: Speed pilot (${{ matrix.measurement }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        measurement: [cli, warm]
+    env:
+      VIPI_REF: 30bed1458c8dccfb28daceba1a81c58ccb0de71c
+    steps:
+      - name: Check out the measurement harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the VIPI baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: EnXan/VIPI
+          ref: ${{ env.VIPI_REF }}
+          path: vipi
+          persist-credentials: false
+
+      - name: Prepare measurements and verify inputs
+        run: |
+          mkdir -p measurements
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/speed-pilot-cache" >> "$GITHUB_ENV"
+          { git -C vipi rev-parse HEAD; nproc; lscpu; free -h; cat /etc/os-release; } > measurements/runner.txt
+          cat /sys/fs/cgroup/memory.events > measurements/memory-before.txt || true
+          python3 benchmark/speed_pilot.py download "$RUNNER_TEMP/speed-fixtures"
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install VIPI dependencies
+        run: |
+          /usr/bin/time -v -o measurements/install.time \
+            uv sync --project vipi --locked --extra ocr --extra detector-local
+
+      - name: Prepare Tiny and d1 models
+        run: |
+          /usr/bin/time -v -o measurements/setup.time \
+            uv run --project vipi --no-sync vipi setup --modus local --ocr-mode speed --detector d1
+
+      - name: Measure the five-image CLI scan
+        if: matrix.measurement == 'cli'
+        run: |
+          status=0
+          /usr/bin/time -v -o measurements/scan.time \
+            uv run --project vipi --no-sync vipi scan "$RUNNER_TEMP/speed-fixtures" \
+              --modus local --ocr-mode speed --detector d1 \
+              --output "$RUNNER_TEMP/cli-report.json" || status=$?
+          echo "$status" > measurements/scan-exit.txt
+          if test -f "$RUNNER_TEMP/cli-report.json"; then
+            python3 benchmark/speed_pilot.py summarize-cli "$RUNNER_TEMP/cli-report.json" measurements/scan.json
+          fi
+          if [[ "$status" != 0 && "$status" != 1 ]]; then exit "$status"; fi
+
+      - name: Measure first inference and warm per-image latency
+        if: matrix.measurement == 'warm'
+        run: |
+          /usr/bin/time -v -o measurements/scan.time \
+            uv run --project vipi --no-sync python -u benchmark/speed_pilot.py profile \
+              "$RUNNER_TEMP/speed-fixtures" measurements/scans.jsonl
+
+      - name: Record cgroup memory events
+        if: always()
+        run: |
+          mkdir -p measurements
+          cat /sys/fs/cgroup/memory.events > measurements/memory-after.txt || true
+
+      - name: Upload pilot measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-${{ matrix.measurement }}
+          path: measurements/
