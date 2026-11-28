@@ -27,6 +27,9 @@ parser.add_argument(
     "--prototype", type=Path, default=Path(__file__).with_name("probes.py")
 )
 parser.add_argument("--ocr-only", action="store_true")
+parser.add_argument(
+    "--order", choices=("original-first", "guard-first"), default="original-first"
+)
 arguments = parser.parse_args()
 prototype = arguments.prototype
 spec = importlib.util.spec_from_file_location(
@@ -66,7 +69,10 @@ def scan(session, name, recovery):
         elapsed_seconds=elapsed,
         ocr_seconds=ocr.elapsed_seconds,
         review_seconds=sum(d.get("elapsed_seconds", 0) for d in decisions),
-        review_calls=[d["kind"] for d in decisions],
+        review_calls=[
+            {"kind": d["kind"], "elapsed_seconds": d["elapsed_seconds"]}
+            for d in decisions
+        ],
         precheck_skips=[
             step.get("review", {}).get("comparison")
             for step in ocr.variants
@@ -91,11 +97,21 @@ with OcrSession(
     model=options.resolved_ocr_model,
     decision_provider=options.resolved_decision_provider,
 ) as session:
-    log(event="warming_up", device=session.decider.runtime.device)
+    log(
+        event="models_loaded",
+        device=session.decider.runtime.device,
+        order=arguments.order,
+        warmup_scan=not arguments.ocr_only,
+    )
     if not arguments.ocr_only:
         session.extract(image)
-    previous = scan(session, "original", pipeline.recover_resolution)
-    candidate = scan(session, "retention_first", module.recover_resolution)
-    log(event="parity", same_selected_text_incomplete_and_verdict=previous == candidate)
-    if previous != candidate:
+    variants = [
+        ("original", pipeline.recover_resolution),
+        ("retention_first", module.recover_resolution),
+    ]
+    if arguments.order == "guard-first":
+        variants.reverse()
+    first, second = (scan(session, name, recovery) for name, recovery in variants)
+    log(event="parity", same_selected_text_incomplete_and_verdict=first == second)
+    if first != second:
         raise RuntimeError("Selected text, completeness, or verdict changed.")

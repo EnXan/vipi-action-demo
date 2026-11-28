@@ -20,7 +20,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        experiment: [retention, batching]
+        include:
+          - experiment: retention-original-first
+            order: original-first
+          - experiment: retention-guard-first
+            order: guard-first
+          - experiment: batching
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,15 +52,18 @@ jobs:
           uv sync --project vipi --locked --extra ocr --extra detector-local
           uv run --project vipi --no-sync vipi setup --modus local --ocr-mode speed --detector d1
       - name: Run the OCR guard A/B with real d1
-        if: matrix.experiment == 'retention'
+        if: matrix.order != ''
         shell: bash
+        env:
+          SCAN_ORDER: ${{ matrix.order }}
         run: |
           cp vipi/src/vipi/ocr/recovery/probes.py "$RUNNER_TEMP/retention-prototype.py"
           patch "$RUNNER_TEMP/retention-prototype.py" benchmark/retention-first.patch
           HF_HUB_OFFLINE=1 /usr/bin/time -v -o measurements/experiment.time \
             uv run --project vipi --offline --no-sync python benchmark/retention_experiment.py \
               "$RUNNER_TEMP/speed-fixtures/05-recovery.png" \
-              --prototype "$RUNNER_TEMP/retention-prototype.py" --ocr-only | tee measurements/results.jsonl
+              --prototype "$RUNNER_TEMP/retention-prototype.py" --ocr-only \
+              --order "$SCAN_ORDER" | tee measurements/results.jsonl
       - name: Compare serial and batched d1 using the actual code-screenshot jobs
         if: matrix.experiment == 'batching'
         shell: bash
